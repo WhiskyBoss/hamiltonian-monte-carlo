@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>哈密頓蒙地卡羅採樣器 — HMC Sampler</title>
+<style>
+:root{--bg:#120a24;--card:#1d1436;--card2:#170f2c;--ink:#efeaff;--muted:#b3a6d9;--accent:#a78bfa;--accent2:#38bdf8;--good:#34d399;--warn:#fbbf24;--bad:#fb7185;--line:#372a5e}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:radial-gradient(1100px 500px at 85% -10%,#5b21b655,transparent),var(--bg);color:var(--ink);line-height:1.55}
+.wrap{max-width:1120px;margin:0 auto;padding:20px 16px 40px}
+.badge{display:inline-block;padding:3px 10px;border:1px solid var(--accent);color:var(--accent);border-radius:999px;font-size:.8rem;letter-spacing:.08em}
+h1{margin:.35em 0 .1em;font-size:clamp(1.5rem,4.5vw,2.3rem)}
+.sub{color:var(--muted);margin:.2em 0 1em}
+.grid{display:grid;grid-template-columns:1fr;gap:16px}
+@media(min-width:880px){.grid{grid-template-columns:340px 1fr}}
+.card{background:linear-gradient(180deg,var(--card),var(--card2));border:1px solid var(--line);border-radius:16px;padding:16px 18px;box-shadow:0 10px 30px #0006}
+.card h2{margin:.1em 0 .6em;font-size:1.05rem;color:var(--accent)}
+label.ctl{display:block;margin:12px 0 2px;font-size:.9rem;color:var(--muted)}
+label.ctl b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--accent);height:28px}
+select{width:100%;padding:10px;border-radius:10px;background:#0d0720;color:var(--ink);border:1px solid var(--line);font-size:.95rem;min-height:44px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+button{flex:1 1 auto;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#2b1e52;color:var(--ink);font-size:.95rem;cursor:pointer;min-height:44px}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);color:#1d0f45;font-weight:700;border-color:transparent}
+canvas{width:100%;height:auto;display:block;background:#0d0720;border:1px solid var(--line);border-radius:12px}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:12px}
+@media(min-width:640px){.stats{grid-template-columns:repeat(4,1fr)}}
+.stat{background:#0d0720;border:1px solid var(--line);border-radius:12px;padding:10px}
+.stat .k{font-size:.78rem;color:var(--muted)}
+.stat .v{font-size:1.12rem;font-weight:700;font-variant-numeric:tabular-nums}
+#status{margin-top:12px;padding:10px 12px;border-left:4px solid var(--accent);background:#0d0720;border-radius:8px;font-size:.92rem}
+table{width:100%;border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}
+th{color:var(--muted);font-weight:600}
+th:first-child,td:first-child{text-align:left}
+.scroll{overflow-x:auto}
+code,.mono{font-family:ui-monospace,Menlo,monospace;background:#0d0720;padding:1px 6px;border-radius:6px}
+footer{margin-top:22px;color:var(--muted);font-size:.85rem;border-top:1px solid var(--line);padding-top:14px}
+.small{font-size:.86rem;color:var(--muted)}
+.legend{font-size:.85rem;color:var(--muted);margin-top:6px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:-1px;margin:0 4px 0 10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<span class="badge">貝氏推論 · 教學模型</span>
+<h1>哈密頓蒙地卡羅採樣器</h1>
+<p class="sub">HMC Sampler — 以 Leapfrog（蛙跳）積分模擬哈密頓動力學產生提議，再以 Metropolis 準則接受／拒絕；四條鏈並行，計算 ESS（有效樣本數）與 R-hat 收斂診斷。目標分布為教學模型（示意），非真實後驗。</p>
+</header>
+
+<div class="grid">
+<section class="card" aria-label="控制面板">
+<h2>目標分布與調校</h2>
+<label class="ctl">目標分布（教學模型）</label>
+<select id="selTarget">
+<option value="gaussian">相關高斯：ρ=0.9，σ=(1, 0.6)</option>
+<option value="banana">香蕉形（Rosenbrock 型彎曲脊）</option>
+<option value="funnel">Neal 漏斗：v∼N(0,3²), x|v∼N(0,e^v)</option>
+</select>
+<label class="ctl">Leapfrog 步長 ε<b id="vEps">0.15</b></label>
+<input type="range" id="rngEps" min="0.01" max="0.80" step="0.01" value="0.15">
+<label class="ctl">每提議步數 L<b id="vL">12</b></label>
+<input type="range" id="rngL" min="1" max="60" step="1" value="12">
+<label class="ctl">每鏈迭代數（含暖身 25%）<b id="vIter">1500</b></label>
+<input type="range" id="rngIter" min="300" max="4000" step="100" value="1500">
+<div class="row">
+<button id="btnRun" class="primary">▶ 執行四鏈採樣</button>
+<button id="btnTraj">示範一條軌跡</button>
+</div>
+<div class="row">
+<button id="btnReset">↺ 重設</button>
+</div>
+<div id="status">就緒。按「執行四鏈採樣」，或先看一條 Leapfrog 軌跡如何沿等高線滑行。</div>
+<p class="small">每步提議：抽動量 p∼N(0,I)，以步長 ε 做 L 步 Leapfrog（半步動量 → 整步位置 → 半步動量），接受機率 <span class="mono">min(1, exp(H₀−H₁))</span>，其中 H = −log π(q) + ½‖p‖²。ε 太大 → 能量誤差大、接受率崩落（發散）；ε 太小或 L 太短 → 隨機漫步、ESS 低。軌跡長度 ε·L 決定每次能走多遠。</p>
+</section>
+
+<section>
+<div class="card">
+<h2>樣本散佈與密度等高線（示意）</h2>
+<canvas id="chartScatter" width="720" height="440"></canvas>
+<div class="legend"><span class="sw" style="background:#a78bfa"></span>鏈 1<span class="sw" style="background:#38bdf8"></span>鏈 2<span class="sw" style="background:#34d399"></span>鏈 3<span class="sw" style="background:#fbbf24"></span>鏈 4<span class="sw" style="background:#fb7185"></span>Leapfrog 軌跡示範</div>
+<div class="stats">
+<div class="stat"><div class="k">接受率</div><div class="v" id="stAccept">—</div></div>
+<div class="stat"><div class="k">發散次數 |ΔH|&gt;1</div><div class="v" id="stDiv">—</div></div>
+<div class="stat"><div class="k">保留樣本（4 鏈）</div><div class="v" id="stN">—</div></div>
+<div class="stat"><div class="k">平均 |ΔH|</div><div class="v" id="stDH">—</div></div>
+</div>
+</div>
+
+<div class="card" style="margin-top:16px">
+<h2>診斷：ESS 與 R-hat</h2>
+<div class="scroll"><table id="tblDiag">
+<thead><tr><th>維度</th><th>後驗平均</th><th>後驗標準差</th><th>ESS</th><th>R-hat</th></tr></thead>
+<tbody><tr><td colspan="5">尚未採樣</td></tr></tbody>
+</table></div>
+<p class="small">ESS 以 Geyer 初始正序列法估計自相關時間；R-hat 為經典潛在尺度縮減因子（鏈間／鏈內變異），接近 1.00 表示四鏈一致。經驗法則：R-hat &lt; 1.01 且 ESS 足夠大才可信——這是教學簡化版診斷，正式分析請用 split-R-hat 與 bulk/tail-ESS。</p>
+</div>
+
+<div class="card" style="margin-top:16px">
+<h2>軌跡圖（trace plot，維度 1）</h2>
+<canvas id="chartTrace" width="720" height="220"></canvas>
+</div>
+
+<div class="card" style="margin-top:16px">
+<h2>怎麼讀這個實驗</h2>
+<p class="small">隨機漫步式 Metropolis 在高相關或彎曲分布上寸步難行；HMC 借物理學的哈密頓方程，讓提議沿著等高線「滑行」到遠處仍保持高接受率。關鍵誤差來自 Leapfrog 離散化：它是辛（symplectic）、可逆的積分器，能量誤差有界不漂移，所以 Metropolis 校正只需修小誤差。試著把 ε 拉到 0.7 看接受率與發散；把 L 設為 1 退化成 Langevin 式小步；切到漏斗分布體會多尺度幾何的困難（頸部曲率極大，固定 ε 難以兼顧）。高斯目標的真值平均 (0,0)、標準差 (1, 0.6) 可直接核對採樣正確性。</p>
+</div>
+</section>
+</div>
+
+<footer>
+<p><strong>免責聲明：</strong>本網站為非營利教育用途的教學示範，三種目標分布均為教學模型（示意），樣本與診斷僅供學習理解 HMC 原理，不構成任何統計推論結論或專業建議。正式貝氏分析請使用經充分測試的採樣器與完整診斷流程。</p>
+</footer>
+</div>
+
+<script>
+"use strict";
+/* ============ core: RNG, targets (logp+grad), leapfrog, HMC, diagnostics ============ */
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function randn(rng){let u=0,v=0;while(u===0)u=rng();while(v===0)v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+
+const TARGETS={
+  gaussian:{
+    name:"相關高斯",mu:[0,0],sx:1,sy:0.6,rho:0.9,
+    logp:function(q){const dx=q[0]-this.mu[0],dy=q[1]-this.mu[1];
+      const det=1-this.rho*this.rho;
+      const z=(dx*dx/(this.sx*this.sx)-2*this.rho*dx*dy/(this.sx*this.sy)+dy*dy/(this.sy*this.sy))/det;
+      return -0.5*z;},
+    grad:function(q){const dx=q[0]-this.mu[0],dy=q[1]-this.mu[1];
+      const det=1-this.rho*this.rho;
+      return [-(dx/(this.sx*this.sx)-this.rho*dy/(this.sx*this.sy))/det,
+              -(dy/(this.sy*this.sy)-this.rho*dx/(this.sx*this.sy))/det];},
+    trueMean:[0,0],trueSd:[1,0.6],view:[-3.2,3.2,-2.4,2.4]
+  },
+  banana:{
+    name:"香蕉形",b:0.35,sy:0.55,
+    /* q0 ~ N(0,1); q1 | q0 ~ N(b*(q0^2-1), sy^2) */
+    logp:function(q){const r=q[1]-this.b*(q[0]*q[0]-1);
+      return -0.5*q[0]*q[0]-0.5*r*r/(this.sy*this.sy);},
+    grad:function(q){const r=q[1]-this.b*(q[0]*q[0]-1);
+      return [-q[0]+2*this.b*q[0]*r/(this.sy*this.sy),-r/(this.sy*this.sy)];},
+    trueMean:[0,0],trueSd:[1,null],view:[-3.2,3.2,-2.6,3.4]
+  },
+  funnel:{
+    name:"Neal 漏斗",
+    /* q0=v ~ N(0,3^2); q1=x|v ~ N(0, exp(v)) */
+    logp:function(q){const v=q[0],x=q[1];
+      return -0.5*v*v/9-0.5*v-0.5*x*x/Math.exp(v);},
+    grad:function(q){const v=q[0],x=q[1],ev=Math.exp(v);
+      return [-v/9-0.5+0.5*x*x/ev,-x/ev];},
+    trueMean:[0,0],trueSd:[3,null],view:[-7,7,-9,9]
+  }
+};
+function hamiltonian(target,q,p){
+  let k=0;for(let i=0;i<p.length;i++)k+=0.5*p[i]*p[i];
+  return -target.logp(q)+k;
+}
+/* Leapfrog integrator; returns {q,p,path} without mutating inputs. */
+function leapfrog(target,q0,p0,eps,L,recordPath){
+  let q=q0.slice(),p=p0.slice();
+  const path=recordPath?[q.slice()]:null;
+  let g=target.grad(q);
+  for(let i=0;i<q.length;i++)p[i]+=0.5*eps*g[i];
+  for(let step=0;step<L;step++){
+    for(let i=0;i<q.length;i++)q[i]+=eps*p[i];
+    g=target.grad(q);
+    const w=(step===L-1)?0.5:1;
+    for(let i=0;i<q.length;i++)p[i]+=w*eps*g[i];
+    if(path)path.push(q.slice());
+  }
+  return {q:q,p:p,path:path};
+}
+/* One HMC transition. rng drives momentum + accept draw. */
+function hmcStep(target,q,eps,L,rng){
+  const p0=[randn(rng),randn(rng)];
+  const H0=hamiltonian(target,q,p0);
+  const out=leapfrog(target,q,p0,eps,L,false);
+  const H1=hamiltonian(target,out.q,out.p);
+  const dH=H1-H0;
+  const logAccept=-dH;
+  const accepted=isFinite(logAccept)&&Math.log(rng())<Math.min(0,logAccept);
+  return {q:accepted?out.q:q.slice(),accepted:accepted,dH:dH,proposal:out.q};
+}
+function runChains(targetKey,opts,seed){
+  const target=TARGETS[targetKey];
+  const nChains=opts.chains||4,nIter=opts.iters,warmup=Math.floor(nIter*0.25);
+  const rng=mulberry32(seed);
+  const chains=[],accepts=[],divergences=[];
+  let dHSum=0,dHCount=0;
+  for(let c=0;c<nChains;c++){
+    /* dispersed inits */
+    let q=[randn(rng)*1.5,randn(rng)*1.5];
+    if(targetKey==="funnel")q=[randn(rng)*2,randn(rng)];
+    const samples=[];let acc=0,div=0;
+    for(let it=0;it<nIter;it++){
+      const r=hmcStep(target,q,opts.eps,opts.L,rng);
+      q=r.q;
+      if(it>=warmup){
+        samples.push(q.slice());
+        if(r.accepted)acc++;
+        if(!isFinite(r.dH)||Math.abs(r.dH)>1)div++;
+        if(isFinite(r.dH)){dHSum+=Math.abs(r.dH);dHCount++;}
+      }
+    }
+    chains.push(samples);
+    accepts.push(acc/Math.max(1,nIter-warmup));
+    divergences.push(div);
+  }
+  const diag=diagnostics(chains);
+  return {targetKey:targetKey,chains:chains,warmup:warmup,
+    acceptRate:accepts.reduce((a,b)=>a+b,0)/nChains,
+    divergences:divergences.reduce((a,b)=>a+b,0),
+    meanAbsDH:dHCount?dHSum/dHCount:Infinity,
+    diag:diag,eps:opts.eps,L:opts.L};
+}
+/* ESS via Geyer initial positive sequence on pooled per-chain autocorrelations. */
+function essForDim(chains,dim){
+  const m=chains.length,n=chains[0].length;
+  if(n<4)return m*n;
+  const means=chains.map(ch=>ch.reduce((s,q)=>s+q[dim],0)/n);
+  const vars=chains.map((ch,c)=>ch.reduce((s,q)=>s+(q[dim]-means[c])*(q[dim]-means[c]),0)/(n-1));
+  const W=vars.reduce((a,b)=>a+b,0)/m;
+  if(W<=0)return m*n;
+  const maxLag=Math.min(n-1,1000);
+  function autocov(lag){
+    let s=0;
+    for(let c=0;c<m;c++){const ch=chains[c],mu=means[c];let t=0;
+      for(let i=0;i+lag<n;i++)t+=(ch[i][dim]-mu)*(ch[i+lag][dim]-mu);
+      s+=t/(n-lag);}
+    return s/m;
+  }
+  const rho=[1];
+  let tau=1,prevPair=Infinity;
+  for(let lag=1;lag+1<=maxLag;lag+=2){
+    const r1=autocov(lag)/W,r2=autocov(lag+1)/W;
+    rho.push(r1,r2);
+    let pair=r1+r2;
+    if(pair<0)break;
+    if(pair>prevPair)pair=prevPair; /* initial monotone */
+    prevPair=pair;
+    tau+=2*pair;
+    if(lag>50&&pair<0.01)break;
+  }
+  tau=Math.max(tau,1/Math.log10(m*n+10)); /* cap ESS like Stan-ish guard */
+  return Math.min(m*n*2,(m*n)/tau);
+}
+function rhatForDim(chains,dim){
+  const m=chains.length,n=chains[0].length;
+  const means=chains.map(ch=>ch.reduce((s,q)=>s+q[dim],0)/n);
+  const vars=chains.map((ch,c)=>ch.reduce((s,q)=>s+(q[dim]-means[c])*(q[dim]-means[c]),0)/(n-1));
+  const W=vars.reduce((a,b)=>a+b,0)/m;
+  const grand=means.reduce((a,b)=>a+b,0)/m;
+  const B=n*means.reduce((s,mu)=>s+(mu-grand)*(mu-grand),0)/Math.max(1,m-1);
+  if(W<=0)return 1;
+  const varPlus=((n-1)/n)*W+B/n;
+  return Math.sqrt(varPlus/W);
+}
+function diagnostics(chains){
+  const dims=chains[0][0].length,out=[];
+  for(let d=0;d<dims;d++){
+    const all=[];chains.forEach(ch=>ch.forEach(q=>all.push(q[d])));
+    const mean=all.reduce((a,b)=>a+b,0)/all.length;
+    const sd=Math.sqrt(all.reduce((s,v)=>s+(v-mean)*(v-mean),0)/(all.length-1));
+    out.push({dim:d,mean:mean,sd:sd,ess:essForDim(chains,d),rhat:rhatForDim(chains,d)});
+  }
+  return out;
+}
+/* One illustrative trajectory from a fixed start (for UI + tests). */
+function demoTrajectory(targetKey,eps,L,seed){
+  const target=TARGETS[targetKey],rng=mulberry32(seed);
+  const q0=targetKey==="funnel"?[1.5,0.5]:[-1.6,-0.8];
+  const p0=[randn(rng),randn(rng)];
+  const H0=hamiltonian(target,q0,p0);
+  const out=leapfrog(target,q0,p0,eps,L,true);
+  const H1=hamiltonian(target,out.q,out.p);
+  return {q0:q0,p0:p0,path:out.path,q1:out.q,p1:out.p,dH:H1-H0,
+    acceptProb:Math.min(1,Math.exp(-(H1-H0)))};
+}
+
+/* ============ UI ============ */
+const $=id=>document.getElementById(id);
+const CHAIN_COLORS=["#a78bfa","#38bdf8","#34d399","#fbbf24"];
+let result=null,traj=null,seed=987654321;
+function ctx2d(id){try{const c=$(id);return c&&c.getContext?c.getContext("2d"):null;}catch(e){return null;}}
+function readParams(){
+  return {target:$("selTarget").value,eps:parseFloat($("rngEps").value),
+    L:parseInt($("rngL").value,10),iters:parseInt($("rngIter").value,10)};
+}
+function syncLabels(){
+  const p=readParams();
+  $("vEps").textContent=p.eps.toFixed(2);
+  $("vL").textContent=p.L;$("vIter").textContent=p.iters;
+}
+function view(){return TARGETS[readParams().target].view;}
+function drawScatter(){
+  const c=ctx2d("chartScatter");if(!c)return;
+  const W=720,H=440,v=view(),pad=44;
+  const X=q=>pad+(q[0]-v[0])/(v[1]-v[0])*(W-2*pad);
+  const Y=q=>H-pad-(q[1]-v[2])/(v[3]-v[2])*(H-2*pad);
+  c.clearRect(0,0,W,H);c.font="12px system-ui";
+  /* density shading on a grid (schematic contour backdrop) */
+  const target=TARGETS[readParams().target];
+  let mx=-Infinity;const grid=[];
+  const GX=72,GY=44;
+  for(let iy=0;iy<GY;iy++){grid.push([]);
+    for(let ix=0;ix<GX;ix++){
+      const q=[v[0]+(ix+0.5)/GX*(v[1]-v[0]),v[2]+(iy+0.5)/GY*(v[3]-v[2])];
+      const lp=target.logp(q);grid[iy].push(lp);if(lp>mx)mx=lp;}}
+  const cw=(W-2*pad)/GX,ch=(H-2*pad)/GY;
+  for(let iy=0;iy<GY;iy++)for(let ix=0;ix<GX;ix++){
+    const t=Math.exp(grid[iy][ix]-mx);
+    if(t<0.01)continue;
+    c.fillStyle="rgba(167,139,250,"+(0.05+0.30*t).toFixed(3)+")";
+    c.fillRect(pad+ix*cw,H-pad-(iy+1)*ch,cw+1,ch+1);}
+  c.strokeStyle="#372a5e";c.strokeRect(pad,pad,W-2*pad,H-2*pad);
+  c.fillStyle="#b3a6d9";
+  c.fillText("q₁ "+v[0]+" … "+v[1],pad,H-14);
+  c.fillText("q₂",10,pad);
+  if(result&&result.targetKey===readParams().target){
+    result.chains.forEach((ch,ci)=>{
+      c.fillStyle=CHAIN_COLORS[ci%4]+"bb";
+      const step=Math.max(1,Math.floor(ch.length/900));
+      for(let i=0;i<ch.length;i+=step){
+        const x=X(ch[i]),y=Y(ch[i]);
+        if(x<pad||x>W-pad||y<pad||y>H-pad)continue;
+        c.beginPath();c.arc(x,y,2,0,2*Math.PI);c.fill();}
+    });
+  }
+  if(traj){
+    c.strokeStyle="#fb7185";c.lineWidth=2.5;c.beginPath();
+    traj.path.forEach((q,i)=>{const x=X(q),y=Y(q);
+      if(i===0)c.moveTo(x,y);else c.lineTo(x,y);});
+    c.stroke();
+    c.fillStyle="#fb7185";
+    c.beginPath();c.arc(X(traj.q0),Y(traj.q0),5,0,2*Math.PI);c.fill();
+    c.fillStyle="#fff";
+    c.beginPath();c.arc(X(traj.q1),Y(traj.q1),4,0,2*Math.PI);c.fill();
+    c.lineWidth=1;
+  }
+}
+function drawTrace(){
+  const c=ctx2d("chartTrace");if(!c)return;
+  const W=720,H=220,pad=40;
+  c.clearRect(0,0,W,H);c.font="12px system-ui";
+  c.strokeStyle="#372a5e";c.strokeRect(pad,12,W-pad-12,H-44);
+  if(!result){c.fillStyle="#b3a6d9";c.fillText("尚未採樣",pad+16,H/2);return;}
+  let lo=Infinity,hi=-Infinity;
+  result.chains.forEach(ch=>ch.forEach(q=>{lo=Math.min(lo,q[0]);hi=Math.max(hi,q[0]);}));
+  if(hi-lo<1e-9){hi=lo+1;}
+  result.chains.forEach((ch,ci)=>{
+    c.strokeStyle=CHAIN_COLORS[ci%4]+"cc";c.lineWidth=1;c.beginPath();
+    ch.forEach((q,i)=>{const x=pad+i/(ch.length-1)*(W-pad-12);
+      const y=12+(hi-q[0])/(hi-lo)*(H-44);
+      if(i===0)c.moveTo(x,y);else c.lineTo(x,y);});
+    c.stroke();});
+  c.fillStyle="#b3a6d9";c.fillText("保留樣本序號 →",pad,H-8);
+  c.fillText(hi.toFixed(1),6,22);c.fillText(lo.toFixed(1),6,H-34);
+}
+function render(){
+  syncLabels();drawScatter();drawTrace();
+  if(!result)return;
+  $("stAccept").textContent=(result.acceptRate*100).toFixed(1)+"%";
+  $("stDiv").textContent=result.divergences;
+  $("stN").textContent=result.chains.reduce((s,ch)=>s+ch.length,0);
+  $("stDH").textContent=!isFinite(result.meanAbsDH)?"∞":
+    (result.meanAbsDH>1000?result.meanAbsDH.toExponential(2):result.meanAbsDH.toFixed(4));
+  const tb=$("tblDiag").querySelector("tbody");
+  tb.innerHTML=result.diag.map(d=>
+    "<tr><td>q"+(d.dim+1)+"</td><td>"+d.mean.toFixed(3)+"</td><td>"+d.sd.toFixed(3)+
+    "</td><td>"+Math.round(d.ess)+"</td><td>"+d.rhat.toFixed(4)+"</td></tr>").join("");
+}
+$("btnRun").addEventListener("click",()=>{
+  const p=readParams();
+  seed=(seed*1103515245+12345)>>>0;
+  result=runChains(p.target,{eps:p.eps,L:p.L,iters:p.iters,chains:4},seed);
+  const worst=Math.max.apply(null,result.diag.map(d=>d.rhat));
+  const minEss=Math.min.apply(null,result.diag.map(d=>d.ess));
+  $("status").textContent="完成：接受率 "+(result.acceptRate*100).toFixed(1)+"%、發散 "+result.divergences+
+    " 次、最小 ESS ≈ "+Math.round(minEss)+"、最大 R-hat = "+worst.toFixed(4)+
+    (worst<1.01?"（四鏈一致 ✓）":"（鏈間不一致，慎用 ⚠）")+"。";
+  render();
+});
+$("btnTraj").addEventListener("click",()=>{
+  const p=readParams();
+  seed=(seed*1103515245+12345)>>>0;
+  traj=demoTrajectory(p.target,p.eps,p.L,seed);
+  $("status").textContent="Leapfrog 軌跡："+p.L+" 步 × ε="+p.eps.toFixed(2)+"，ΔH = "+traj.dH.toFixed(4)+
+    "，接受機率 = "+(traj.acceptProb*100).toFixed(1)+"%（白點為提議終點）。";
+  render();
+});
+$("btnReset").addEventListener("click",()=>{
+  result=null;traj=null;
+  $("stAccept").textContent="—";$("stDiv").textContent="—";
+  $("stN").textContent="—";$("stDH").textContent="—";
+  $("tblDiag").querySelector("tbody").innerHTML="<tr><td colspan='5'>尚未採樣</td></tr>";
+  $("status").textContent="已重設。";
+  render();
+});
+["rngEps","rngL","rngIter"].forEach(id=>$(id).addEventListener("input",syncLabels));
+$("selTarget").addEventListener("change",()=>{traj=null;render();});
+render();
+
+window.__app={mulberry32:mulberry32,randn:randn,TARGETS:TARGETS,
+  hamiltonian:hamiltonian,leapfrog:leapfrog,hmcStep:hmcStep,
+  runChains:runChains,diagnostics:diagnostics,essForDim:essForDim,
+  rhatForDim:rhatForDim,demoTrajectory:demoTrajectory,
+  getResult:()=>result,getTraj:()=>traj};
+</script>
+</body>
+</html>
